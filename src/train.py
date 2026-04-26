@@ -43,6 +43,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--weight-decay", type=float, default=1e-4)
+    parser.add_argument("--dropout", type=float, default=None, help="Override the selected model's default dropout.")
+    parser.add_argument("--cnn-base-channels", type=int, default=32)
+    parser.add_argument("--cnn-blocks", type=int, default=4)
+    parser.add_argument("--cnn-rnn-channels", type=int, default=64)
+    parser.add_argument("--gru-hidden", type=int, default=128)
+    parser.add_argument("--gru-layers", type=int, default=2)
+    parser.add_argument("--conformer-frontend-channels", type=int, default=48)
+    parser.add_argument("--conformer-embed-dim", type=int, default=128)
+    parser.add_argument("--conformer-depth", type=int, default=4)
+    parser.add_argument("--conformer-heads", type=int, default=4)
+    parser.add_argument("--conformer-conv-kernel", type=int, default=15)
     parser.add_argument("--silence-ratio", type=float, default=0.1)
     parser.add_argument("--silence-volume", type=float, default=1.0)
     parser.add_argument("--speech-threshold", type=float, default=0.5)
@@ -89,6 +100,30 @@ def validate_args(args: argparse.Namespace) -> None:
         raise ValueError("--lr must be greater than 0")
     if args.weight_decay < 0:
         raise ValueError("--weight-decay cannot be negative")
+    if args.dropout is not None and not 0 <= args.dropout < 1:
+        raise ValueError("--dropout must be in [0, 1)")
+    if args.cnn_base_channels < 1:
+        raise ValueError("--cnn-base-channels must be at least 1")
+    if args.cnn_blocks < 1:
+        raise ValueError("--cnn-blocks must be at least 1")
+    if args.cnn_rnn_channels < 1:
+        raise ValueError("--cnn-rnn-channels must be at least 1")
+    if args.gru_hidden < 1:
+        raise ValueError("--gru-hidden must be at least 1")
+    if args.gru_layers < 1:
+        raise ValueError("--gru-layers must be at least 1")
+    if args.conformer_frontend_channels < 1:
+        raise ValueError("--conformer-frontend-channels must be at least 1")
+    if args.conformer_embed_dim < 1:
+        raise ValueError("--conformer-embed-dim must be at least 1")
+    if args.conformer_depth < 1:
+        raise ValueError("--conformer-depth must be at least 1")
+    if args.conformer_heads < 1:
+        raise ValueError("--conformer-heads must be at least 1")
+    if args.conformer_embed_dim % args.conformer_heads != 0:
+        raise ValueError("--conformer-embed-dim must be divisible by --conformer-heads")
+    if args.conformer_conv_kernel < 1 or args.conformer_conv_kernel % 2 == 0:
+        raise ValueError("--conformer-conv-kernel must be a positive odd integer")
     if args.silence_ratio < 0:
         raise ValueError("--silence-ratio cannot be negative")
     if args.silence_volume < 0:
@@ -155,6 +190,30 @@ def choose_device(name: str) -> torch.device:
     if name == "auto":
         return torch.device("cuda" if torch.cuda.is_available() else "cpu")
     return torch.device(name)
+
+
+MODEL_CONFIG_KEYS = (
+    "dropout",
+    "cnn_base_channels",
+    "cnn_blocks",
+    "cnn_rnn_channels",
+    "gru_hidden",
+    "gru_layers",
+    "conformer_frontend_channels",
+    "conformer_embed_dim",
+    "conformer_depth",
+    "conformer_heads",
+    "conformer_conv_kernel",
+)
+
+
+def model_config_from_mapping(values: dict[str, object]) -> dict[str, object]:
+    """Extract model architecture settings from argparse/checkpoint metadata."""
+    return {key: values[key] for key in MODEL_CONFIG_KEYS if key in values}
+
+
+def model_config_from_args(args: argparse.Namespace) -> dict[str, object]:
+    return model_config_from_mapping(vars(args))
 
 
 def class_weights(counts: dict[str, int], labels: tuple[str, ...], device: torch.device) -> torch.Tensor:
@@ -305,7 +364,8 @@ def train_model(
     print(f"{stage_name} train: {len(train_set)} ({printable_counts(label_counts(train_set.records, train_set.target), labels)})")
     print(f"{stage_name} validation: {len(val_set)} ({printable_counts(label_counts(val_set.records, val_set.target), labels)})")
 
-    model = build_model(model_name, num_classes=len(labels)).to(device)
+    model_config = model_config_from_args(args)
+    model = build_model(model_name, num_classes=len(labels), **model_config).to(device)
     criterion = nn.CrossEntropyLoss(weight=class_weights(label_counts(train_set.records, train_set.target), labels, device))
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
 
@@ -340,6 +400,7 @@ def train_model(
                 {
                     "stage": stage_name,
                     "model": model_name,
+                    "model_config": model_config,
                     "model_state": model.state_dict(),
                     "labels": labels,
                     "target": train_set.target,
@@ -368,7 +429,10 @@ def load_trained_model(
     if checkpoint_labels != labels:
         raise ValueError(f"{checkpoint_path} has labels {checkpoint_labels}, expected {labels}")
 
-    model = build_model(checkpoint["model"], num_classes=len(labels)).to(device)
+    model_config = checkpoint.get("model_config")
+    if model_config is None:
+        model_config = model_config_from_mapping(checkpoint.get("args", {}))
+    model = build_model(checkpoint["model"], num_classes=len(labels), **model_config).to(device)
     model.load_state_dict(checkpoint["model_state"])
     return model, checkpoint, checkpoint_path
 

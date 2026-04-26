@@ -61,6 +61,28 @@ Preview the commands without training:
 python run_experiments.py --dry-run
 ```
 
+To run one-stage calibrated hyperparameter experiments over learning rates, batch sizes,
+weight decays, and seeds:
+
+```bash
+python run_hyperparam_experiments.py --num-workers 6 --output-root runs/hyperparams
+```
+
+By default this uses 20 epochs, seeds `0`, `1`, `2`, all models, and confidence calibration.
+Preview the grid first with:
+
+```bash
+python run_hyperparam_experiments.py --dry-run
+```
+
+The hyperparameter runner can also sweep architecture settings. Examples:
+
+```bash
+python run_hyperparam_experiments.py --models cnn --cnn-base-channels 32 48 --cnn-blocks 3 4 --dry-run
+python run_hyperparam_experiments.py --models cnn-rnn --gru-hidden-sizes 64 128 256 --gru-layers 1 2 --dry-run
+python run_hyperparam_experiments.py --models conformer --conformer-depths 2 4 6 --conformer-heads 2 4 --conformer-embed-dims 64 128 --dry-run
+```
+
 One-stage with confidence calibration. Low-confidence non-silence predictions become `unknown`:
 
 ```bash

@@ -39,22 +39,46 @@ class ResidualBlock(nn.Module):
 class SmallResNet(nn.Module):
     """Compact ResNet-style CNN baseline for log-Mel spectrograms."""
 
-    def __init__(self, num_classes: int = len(LABELS), dropout: float = 0.2) -> None:
+    def __init__(
+        self,
+        num_classes: int = len(LABELS),
+        base_channels: int = 32,
+        residual_blocks: int = 4,
+        dropout: float = 0.2,
+    ) -> None:
         super().__init__()
-        self.features = nn.Sequential(
-            nn.Conv2d(1, 32, kernel_size=3, padding=1, bias=False),
-            nn.BatchNorm2d(32),
+        if base_channels < 1:
+            raise ValueError("base_channels must be at least 1")
+        if residual_blocks < 1:
+            raise ValueError("residual_blocks must be at least 1")
+
+        mid_channels = base_channels * 2
+        high_channels = base_channels * 4
+        layers: list[nn.Module] = [
+            nn.Conv2d(1, base_channels, kernel_size=3, padding=1, bias=False),
+            nn.BatchNorm2d(base_channels),
             nn.ReLU(inplace=True),
-            ResidualBlock(32, 32),
-            ResidualBlock(32, 64, stride=2),
-            ResidualBlock(64, 128, stride=2),
-            ResidualBlock(128, 128),
-        )
+        ]
+        current_channels = base_channels
+
+        if residual_blocks >= 1:
+            layers.append(ResidualBlock(current_channels, base_channels))
+            current_channels = base_channels
+        if residual_blocks >= 2:
+            layers.append(ResidualBlock(current_channels, mid_channels, stride=2))
+            current_channels = mid_channels
+        if residual_blocks >= 3:
+            layers.append(ResidualBlock(current_channels, high_channels, stride=2))
+            current_channels = high_channels
+        for _ in range(max(0, residual_blocks - 3)):
+            layers.append(ResidualBlock(current_channels, current_channels))
+
+        self.features = nn.Sequential(*layers)
         self.head = nn.Sequential(
             nn.AdaptiveAvgPool2d(1),
             nn.Flatten(),
             nn.Dropout(dropout),
-            nn.Linear(128, num_classes),
+            nn.Linear(current_channels, num_classes),
         )
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
@@ -117,6 +141,8 @@ class ConformerBlock(nn.Module):
         dropout: float = 0.1,
     ) -> None:
         super().__init__()
+        if embed_dim % heads != 0:
+            raise ValueError("embed_dim must be divisible by heads")
         if conv_kernel % 2 == 0:
             raise ValueError("conv_kernel must be odd so convolution preserves sequence length")
 
@@ -172,10 +198,16 @@ class KeywordConformer(nn.Module):
         embed_dim: int = 128,
         depth: int = 4,
         heads: int = 4,
+        conv_kernel: int = 15,
         dropout: float = 0.1,
         expected_frames: int = 98,
     ) -> None:
         super().__init__()
+        if embed_dim % heads != 0:
+            raise ValueError("embed_dim must be divisible by heads")
+        if depth < 1:
+            raise ValueError("depth must be at least 1")
+
         self.frontend = nn.Sequential(
             nn.Conv2d(1, 32, kernel_size=3, stride=(2, 1), padding=1, bias=False),
             nn.BatchNorm2d(32),
@@ -188,7 +220,10 @@ class KeywordConformer(nn.Module):
         self.input_projection = nn.Linear(frontend_channels * reduced_mels, embed_dim)
         self.position = nn.Parameter(torch.zeros(1, expected_frames, embed_dim))
         self.blocks = nn.ModuleList(
-            [ConformerBlock(embed_dim=embed_dim, heads=heads, dropout=dropout) for _ in range(depth)]
+            [
+                ConformerBlock(embed_dim=embed_dim, heads=heads, conv_kernel=conv_kernel, dropout=dropout)
+                for _ in range(depth)
+            ]
         )
         self.pool_score = nn.Linear(embed_dim, 1)
         self.head = nn.Sequential(
@@ -211,11 +246,44 @@ class KeywordConformer(nn.Module):
         return self.head(embedding)
 
 
-def build_model(name: str, num_classes: int = len(LABELS)) -> nn.Module:
+def build_model(
+    name: str,
+    num_classes: int = len(LABELS),
+    dropout: float | None = None,
+    cnn_base_channels: int = 32,
+    cnn_blocks: int = 4,
+    cnn_rnn_channels: int = 64,
+    gru_hidden: int = 128,
+    gru_layers: int = 2,
+    conformer_frontend_channels: int = 48,
+    conformer_embed_dim: int = 128,
+    conformer_depth: int = 4,
+    conformer_heads: int = 4,
+    conformer_conv_kernel: int = 15,
+) -> nn.Module:
     if name == "cnn":
-        return SmallResNet(num_classes=num_classes)
+        return SmallResNet(
+            num_classes=num_classes,
+            base_channels=cnn_base_channels,
+            residual_blocks=cnn_blocks,
+            dropout=0.2 if dropout is None else dropout,
+        )
     if name == "cnn-rnn":
-        return CnnRnnHybrid(num_classes=num_classes)
+        return CnnRnnHybrid(
+            num_classes=num_classes,
+            cnn_channels=cnn_rnn_channels,
+            gru_hidden=gru_hidden,
+            gru_layers=gru_layers,
+            dropout=0.2 if dropout is None else dropout,
+        )
     if name == "conformer":
-        return KeywordConformer(num_classes=num_classes)
+        return KeywordConformer(
+            num_classes=num_classes,
+            frontend_channels=conformer_frontend_channels,
+            embed_dim=conformer_embed_dim,
+            depth=conformer_depth,
+            heads=conformer_heads,
+            conv_kernel=conformer_conv_kernel,
+            dropout=0.1 if dropout is None else dropout,
+        )
     raise ValueError(f"Unknown model '{name}'")
