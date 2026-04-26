@@ -1,0 +1,38 @@
+{
+  "strategy": "detector-only",
+  "seed": 2,
+  "deterministic": true,
+  "detector_checkpoint": "runs/experiments/detectors/cnn_seed2/detector_best.pt",
+  "detector_best_validation": {
+    "epoch": 3,
+    "train_loss": 0.004965840255145929,
+    "train_accuracy": 0.9980164766311646,
+    "train_macro_f1": 0.9980164766311646,
+    "val_loss": 0.0007698844635852808,
+    "val_accuracy": 0.9998038411140442,
+    "val_macro_f1": 0.9997794032096863
+  },
+  "detector_test": {
+    "accuracy": 1.0,
+    "macro_f1": 1.0,
+    "per_class": [
+      {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 3417.0
+      },
+      {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 6835.0
+      }
+    ],
+    "loss": 0.0005158183456783008
+  },
+  "detector_labels": [
+    "silence",
+    "speech"
+  ]
+}

@@ -17,6 +17,7 @@ from models import MODEL_NAMES
 
 SEEDS = (0, 1, 2)
 DETECTOR_EPOCHS = 10
+DETECTOR_SILENCE_RATIO = 0.5
 
 
 @dataclass(frozen=True)
@@ -41,7 +42,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"])
     parser.add_argument("--speech-threshold", type=float, default=0.5)
     parser.add_argument("--silence-ratio", type=float, default=0.1)
-    parser.add_argument("--silence-volume", type=float, default=0.2)
+    parser.add_argument("--silence-volume", type=float, default=1.0)
     parser.add_argument("--spec-augment", action="store_true")
     parser.add_argument("--no-augment", action="store_true")
     parser.add_argument("--limit-train", type=int, default=None, help="Optional smoke-test limit.")
@@ -96,7 +97,13 @@ def optional_args(args: argparse.Namespace) -> list[str]:
     return command
 
 
-def base_train_command(args: argparse.Namespace, seed: int, output_dir: Path) -> list[str]:
+def base_train_command(
+    args: argparse.Namespace,
+    seed: int,
+    output_dir: Path,
+    silence_ratio: float | None = None,
+) -> list[str]:
+    ratio = args.silence_ratio if silence_ratio is None else silence_ratio
     return [
         sys.executable,
         "train.py",
@@ -115,7 +122,7 @@ def base_train_command(args: argparse.Namespace, seed: int, output_dir: Path) ->
         "--speech-threshold",
         str(args.speech_threshold),
         "--silence-ratio",
-        str(args.silence_ratio),
+        str(ratio),
         "--silence-volume",
         str(args.silence_volume),
         "--output-dir",
@@ -127,7 +134,7 @@ def base_train_command(args: argparse.Namespace, seed: int, output_dir: Path) ->
 def detector_run(args: argparse.Namespace, seed: int, output_root: Path) -> PlannedRun:
     output_dir = output_root / "detectors" / f"{args.detector_model}_seed{seed}"
     command = [
-        *base_train_command(args, seed, output_dir),
+        *base_train_command(args, seed, output_dir, silence_ratio=DETECTOR_SILENCE_RATIO),
         "--strategy",
         "detector-only",
         "--detector-model",

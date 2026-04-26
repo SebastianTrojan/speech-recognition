@@ -44,7 +44,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--weight-decay", type=float, default=1e-4)
     parser.add_argument("--silence-ratio", type=float, default=0.1)
-    parser.add_argument("--silence-volume", type=float, default=0.2)
+    parser.add_argument("--silence-volume", type=float, default=1.0)
     parser.add_argument("--speech-threshold", type=float, default=0.5)
     parser.add_argument(
         "--calibrate-confidence",

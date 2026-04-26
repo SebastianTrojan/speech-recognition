@@ -220,7 +220,7 @@ class SpeechCommandsDataset(Dataset):
         augment: bool = False,
         spec_augment: bool = False,
         silence_ratio: float = 0.1,
-        silence_volume: float = 0.2,
+        silence_volume: float = 1.0,
         seed: int = 1337,
         max_items: int | None = None,
         target: str = "multiclass",
