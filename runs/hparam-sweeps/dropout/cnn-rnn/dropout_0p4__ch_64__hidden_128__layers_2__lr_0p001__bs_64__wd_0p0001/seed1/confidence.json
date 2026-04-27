@@ -1,0 +1,10 @@
+{
+  "calibrated": true,
+  "temperature": 1.7262241840362549,
+  "unknown_threshold": 0.9099999666213989,
+  "protected_labels": [
+    "silence"
+  ],
+  "validation_accuracy": 0.9510498642921448,
+  "validation_macro_f1": 0.9344143271446228
+}
