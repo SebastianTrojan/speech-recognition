@@ -1,0 +1,42 @@
+\begin{tabular}{lllllc}
+\toprule
+Strategy & Model & Rank & True label & Predicted label & Mean row share \\
+\midrule
+one-stage & CNN & 1 & unknown & on & 0.062 \\
+ &  & 2 & unknown & left & 0.037 \\
+ &  & 3 & unknown & right & 0.031 \\
+ & CNN--RNN & 1 & unknown & down & 0.027 \\
+ &  & 2 & right & unknown & 0.027 \\
+ &  & 3 & up & off & 0.027 \\
+ & Conformer & 1 & unknown & down & 0.036 \\
+ &  & 2 & unknown & right & 0.031 \\
+ &  & 3 & right & unknown & 0.026 \\
+one-stage-temperature & CNN & 1 & go & unknown & 0.239 \\
+ &  & 2 & up & unknown & 0.175 \\
+ &  & 3 & no & unknown & 0.149 \\
+ & CNN--RNN & 1 & go & unknown & 0.189 \\
+ &  & 2 & up & unknown & 0.132 \\
+ &  & 3 & right & unknown & 0.117 \\
+ & Conformer & 1 & go & unknown & 0.162 \\
+ &  & 2 & no & unknown & 0.146 \\
+ &  & 3 & off & unknown & 0.127 \\
+two-stage & CNN & 1 & unknown & on & 0.043 \\
+ &  & 2 & down & no & 0.040 \\
+ &  & 3 & down & go & 0.034 \\
+ & CNN--RNN & 1 & unknown & on & 0.026 \\
+ &  & 2 & unknown & right & 0.025 \\
+ &  & 3 & unknown & go & 0.021 \\
+ & Conformer & 1 & down & no & 0.029 \\
+ &  & 2 & unknown & on & 0.022 \\
+ &  & 3 & up & off & 0.020 \\
+two-stage-temperature & CNN & 1 & down & unknown & 0.190 \\
+ &  & 2 & go & unknown & 0.151 \\
+ &  & 3 & off & unknown & 0.140 \\
+ & CNN--RNN & 1 & go & unknown & 0.154 \\
+ &  & 2 & no & unknown & 0.146 \\
+ &  & 3 & up & unknown & 0.113 \\
+ & Conformer & 1 & go & unknown & 0.139 \\
+ &  & 2 & no & unknown & 0.131 \\
+ &  & 3 & down & unknown & 0.124 \\
+\bottomrule
+\end{tabular}
