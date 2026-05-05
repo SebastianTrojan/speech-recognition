@@ -1,0 +1,5 @@
+label,precision,recall,f1,support
+silence,1.0000,1.0000,1.0000,683
+speech,1.0000,1.0000,1.0000,6835
+accuracy,,,1.0000,
+macro_f1,,,1.0000,

@@ -1,0 +1,969 @@
+\documentclass[11pt]{article}
+
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{graphicx}
+\usepackage[table]{xcolor}
+\usepackage{hyperref}
+\usepackage{pgfplots}
+\usepackage{pgfplotstable}
+\usepackage{tabularx}
+
+\pgfplotsset{
+    compat=1.18,
+    stddev/.style={
+        error bars/y dir=both,
+        error bars/y explicit,
+        error bars/error bar style={black,line width=0.35pt},
+        error bars/error mark options={black,rotate=90, mark size=1.2pt}
+    }
+}
+\hypersetup{colorlinks=true, linkcolor=blue, urlcolor=blue, citecolor=blue}
+\definecolor{ConfusionBlue}{RGB}{8,81,156}
+\definecolor{PlotBlue}{RGB}{31,119,180}
+\definecolor{PlotOrange}{RGB}{255,127,14}
+\definecolor{PlotGreen}{RGB}{44,160,44}
+\definecolor{PlotRed}{RGB}{214,39,40}
+\newcommand{\confusiontrio}[3]{
+\begin{minipage}{0.47\linewidth}
+\centering
+\resizebox{0.9\linewidth}{!}{\input{#1}}
+\end{minipage}\hfill
+\begin{minipage}{0.47\linewidth}
+\centering
+\resizebox{0.9\linewidth}{!}{\input{#2}}
+\end{minipage}
+
+\vspace{0.25em}
+
+\begin{minipage}{0.47\linewidth}
+\centering
+\resizebox{0.9\linewidth}{!}{\input{#3}}
+\end{minipage}
+}
+
+\title{ Speech commands classification with Transformers}
+\author{Michal Pytel, Sebastian Trojan}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This report studies supervised keyword spotting on the Google Speech Commands dataset.
+The task is formulated as twelve-class classification over ten target commands, an open-set \texttt{unknown} class, and a synthetic \texttt{silence} class.
+All models use normalized log-Mel spectrograms and are trained from scratch under a shared training pipeline.
+The study compares three architectures: a ResNet-style CNN, a CNN--RNN hybrid with a bidirectional GRU, and a compact Conformer-style model.
+It also evaluates four strategies for handling \texttt{unknown} and \texttt{silence}: unified multiclass training, temperature scaling with unknown-thresholding, two-stage speech detection, and a calibrated two-stage variant.
+The results show that \texttt{silence} can be handled reliably using background-noise synthesis, while \texttt{unknown} speech is the main source of errors.
+Temperature scaling gives the largest strategy-level improvement by reducing overconfident command predictions on out-of-vocabulary speech.
+The best strategy-level system is the calibrated two-stage Conformer with macro-F1 \(0.939\), while the hyperparameter sweeps show that a wider and deeper CNN reaches macro-F1 \(0.940\).
+Overall, careful calibration, class handling, and architecture-specific capacity choices are as important as the choice of model family.
+\end{abstract}
+
+\newpage
+\tableofcontents
+\newpage
+
+\section{Introduction}
+
+Keyword spotting is the task of recognizing a small predefined vocabulary from short speech recordings or from a continuous audio stream.
+Although it is narrower than full automatic speech recognition, it is practically important because many voice interfaces first need to detect simple commands or wake words before running larger speech systems.
+Examples include smart speakers, mobile assistants, accessibility tools, hands-free device control, and embedded systems where latency and memory are limited.
+In such settings, a useful model must be accurate, robust to speaker and background variation, and efficient enough to train and evaluate repeatedly.
+
+This work studies keyword spotting on the Google Speech Commands dataset, a standard benchmark of one-second spoken-word clips collected from many speakers \cite{warden2018speech}.
+The task is framed as a twelve-class classification problem.
+Ten labels are target commands:
+\texttt{yes}, \texttt{no}, \texttt{up}, \texttt{down}, \texttt{left}, \texttt{right}, \texttt{on}, \texttt{off}, \texttt{stop}, and \texttt{go}.
+Two additional labels make the task more realistic than a closed vocabulary: \texttt{unknown} for non-target speech and \texttt{silence} for non-speech background audio.
+A deployed system must reject both categories rather than simply choose among known commands.
+
+The study compares three neural architectures trained from scratch: a ResNet-style CNN, a CNN--RNN hybrid, and a compact Conformer-style attention model.
+All models use log-Mel spectrograms as input.
+The experiments are designed around two main questions.
+First, how should the difficult \texttt{unknown} and \texttt{silence} classes be handled?
+Second, how do architectural capacity and regularization affect the final performance?
+The report therefore combines model comparison, calibration strategies, hyperparameter sweeps, and per-class confusion-matrix analysis.
+
+\section{Research Problem}
+
+The central research problem is to build and evaluate a neural keyword-spotting system that maps a one-second waveform \(x\) to exactly one label
+\[
+    y \in \{\texttt{yes},\texttt{no},\texttt{up},\texttt{down},\texttt{left},\texttt{right},\texttt{on},\texttt{off},\texttt{stop},\texttt{go},\texttt{unknown},\texttt{silence}\}.
+\]
+The problem is not only ordinary multiclass classification.
+The label space contains two special classes with different semantics.
+\texttt{silence} represents the absence of speech and is generated from background noise.
+\texttt{unknown} represents an open set of spoken words that are not target commands.
+As a result, the model must learn both speech activity detection and command recognition while also rejecting out-of-vocabulary speech.
+
+Several factors make the problem non-trivial.
+First, the data are imbalanced: \texttt{unknown} can contain many more examples than any individual command, while \texttt{silence} depends on how many noise windows are synthesized.
+Second, the classes overlap acoustically.
+Short words such as \texttt{no} and \texttt{go}, or \texttt{up} and \texttt{off}, can be confused because their discriminative information is concentrated in a small number of frames.
+Third, models trained with ordinary cross-entropy may be poorly calibrated.
+A classifier can assign high confidence to a wrong command even when the clip should be treated as \texttt{unknown}.
+This motivates class balancing, explicit silence handling, confidence calibration, and confusion-matrix analysis rather than reporting accuracy alone.
+
+The research questions are:
+\begin{itemize}
+    \item Which architecture gives the best trade-off between accuracy, macro-F1, and simplicity: CNN, CNN--RNN, or Conformer?
+    \item Does separating \texttt{silence} detection from command classification improve performance?
+    \item Does temperature scaling and low-confidence thresholding improve handling of \texttt{unknown}?
+    \item Which hyperparameters most affect performance inside each architecture family?
+    \item Which classes are systematically confused, and do those confusions change across strategies?
+\end{itemize}
+
+\section{Literature Review}
+
+\subsection{Keyword spotting and speech-command benchmarks}
+
+Early keyword-spotting systems were often based on hand-engineered acoustic features, Dynamic Time Warping, and Hidden Markov Models with Gaussian mixture emissions.
+These methods can work for small vocabularies, but they require careful feature design and are sensitive to noise, speaker variation, and mismatched recording conditions.
+The release of the Google Speech Commands dataset provided a widely used benchmark for limited-vocabulary speech recognition and made it easier to compare neural approaches under a common evaluation protocol \cite{warden2018speech}.
+Its design is especially suitable for this study because it contains both spoken command words and background-noise recordings, allowing explicit evaluation of command recognition, unknown-word rejection, and silence detection.
+
+\subsection{Spectrogram features and convolutional models}
+
+Most modern keyword-spotting systems convert audio into a time-frequency representation before classification.
+Log-Mel spectrograms are a common choice because they preserve useful spectral detail while compressing the frequency axis according to a perceptual scale.
+They can also be processed as two-dimensional single-channel images.
+This makes convolutional neural networks a natural baseline for keyword spotting.
+Sainath and Parada showed that compact CNNs operating on log-Mel features can achieve strong small-footprint keyword-spotting performance \cite{sainath2015cnn}.
+The main advantage of CNNs is their inductive bias toward local patterns: short acoustic events, formant transitions, and phoneme onsets can be captured efficiently by small convolutional filters.
+
+Efficiency is important because keyword spotting is often deployed on mobile or embedded devices.
+Depthwise separable convolutions, popularized by MobileNets, reduce computation by splitting a full convolution into depthwise and pointwise operations \cite{howard2017mobilenets}.
+This idea influenced many small-footprint speech models, including depthwise-separable CNN variants for keyword spotting.
+Even when the present work uses a ResNet-style CNN rather than a pure DS-CNN, the same motivation remains: a convolutional baseline is fast, stable, and well matched to spectrogram inputs.
+
+\subsection{Recurrent and hybrid architectures}
+
+Recurrent neural networks model speech as an ordered sequence.
+LSTMs and GRUs use gates to retain or forget information over time, making them suitable for temporal dependencies in spoken words \cite{cho2014gru}.
+For one-second commands, temporal order matters: the same local sounds can imply different words depending on their sequence.
+However, purely recurrent models process frames sequentially and are less parallelizable than CNNs or Transformers.
+
+CNN--RNN hybrids combine the strengths of both approaches.
+The convolutional frontend extracts local spectro-temporal features and reduces the frequency dimension.
+The recurrent layer then models the time sequence of these extracted frame-level features.
+This architecture is a reasonable middle point between a pure CNN, which relies on stacked local filters, and an attention model, which compares all time steps directly.
+It is therefore useful as a second baseline in this study.
+
+\subsection{Transformers and attention for audio}
+
+The Transformer introduced scaled dot-product self-attention as a replacement for recurrent sequence processing \cite{vaswani2017attention}.
+Self-attention allows every token to directly compare itself with every other token, making it effective for long-range dependencies and highly parallelizable during training.
+For audio, the tokens may be spectrogram patches, compressed frame embeddings, or learned representations from raw waveform encoders.
+The Audio Spectrogram Transformer demonstrated that a ViT-style patch-based Transformer can be applied directly to spectrograms for audio classification tasks \cite{gong2021ast}.
+
+At the same time, speech has strong local structure.
+Neighboring frames are highly correlated, and many discriminative cues occur in short time windows.
+This is why purely attention-based models are not always the most parameter-efficient choice for speech.
+The Conformer architecture addresses this by combining self-attention with convolution modules \cite{gulati2020conformer}.
+Attention captures global content-based relationships, while convolution captures local temporal patterns.
+This combination has become influential in modern speech recognition and motivates the Conformer-style model used here.
+
+\subsection{Self-supervised speech models and study scope}
+
+Recent speech systems also use large-scale self-supervised pretraining.
+wav2vec 2.0 learns representations from raw audio using a contrastive objective and can be fine-tuned with much less labeled data than fully supervised systems \cite{baevski2020wav2vec}.
+Such models often achieve excellent performance, but they introduce a different research question: how much benefit comes from pretraining rather than from the supervised architecture itself?
+This work deliberately trains models from scratch.
+That choice keeps the comparison focused on architecture, class handling, calibration, and hyperparameters under the same supervised training protocol.
+
+Data augmentation is another important part of modern speech modeling.
+SpecAugment masks time and frequency regions in spectrogram-like features, improving robustness by forcing models not to rely on a single narrow region of the input \cite{park2019specaugment}.
+The augmentation choices in this work follow the same principle: expose the model to shifted, perturbed, and partially masked versions of commands so that evaluation performance reflects robust keyword recognition rather than memorization of clean training clips.
+
+\section{Data and Feature Pipeline}
+
+This section summarizes how recordings are labeled, converted to log-Mel spectrograms, and balanced or augmented during training.
+
+\subsection{Data preparation}
+The dataset is treated as a collection of short spoken-word clips and longer background-noise recordings.
+The ten target commands are
+\texttt{yes}, \texttt{no}, \texttt{up}, \texttt{down}, \texttt{left}, \texttt{right}, \texttt{on}, \texttt{off}, \texttt{stop}, and \texttt{go}.
+All other spoken-word folders are mapped to the shared \texttt{unknown} class.
+The \texttt{silence} class is synthesized by sampling one-second windows from the background noise recordings.
+
+The dataset's official validation and testing split files are used when available.
+Clips not listed in either file form the training split.
+This avoids using the unlabeled Kaggle test archive for evaluation.
+
+\subsection{Feature extraction}
+Every waveform is converted to a one-second, 16 kHz mono signal.
+The model input is a normalized log-Mel spectrogram with 80 Mel bins.
+The STFT uses a 25 ms window and 10 ms hop, producing a feature map of approximately \(80 \times 98\).
+The transformation can be written as
+\[
+X = \log\left(\mathrm{Mel}\left(|\mathrm{STFT}(x)|^2\right) + \epsilon\right),
+\]
+followed by per-example mean and standard deviation normalization.
+
+\subsection{Augmentation and Training Procedure}
+Training uses waveform-level augmentation: random time shifting, speed perturbation, and additive background noise at random signal-to-noise ratios.
+Optional SpecAugment masks frequency and time spans in the log-Mel spectrogram \cite{park2019specaugment}.
+Models are trained with cross-entropy loss, the AdamW optimizer, validation-based checkpoint selection, and deterministic seeds for reproducibility.
+Evaluation reports accuracy, macro-F1, per-class precision/recall/F1, and confusion matrices.
+
+\subsection{Class Weighting and Balanced Sampling}
+The dataset is strongly imbalanced: the \texttt{unknown} class contains many non-target words, individual command classes are much smaller, and \texttt{silence} is synthesized at a chosen ratio.
+To reduce this imbalance during optimization, the implementation uses two balancing mechanisms.
+First, the training loader uses a weighted random sampler.
+For a training example \(i\) with class \(y_i\), the sampling weight is
+\[
+    s_i = \frac{1}{n_{y_i}},
+\]
+where \(n_{y_i}\) is the number of training examples in that class.
+This makes rare classes appear more often in mini-batches than they would under uniform sampling over clips.
+
+Second, the loss is class-weighted cross-entropy.
+For \(C\) classes and \(N\) total training examples, the class weight is
+\[
+    w_c = \frac{N / C}{n_c},
+\]
+and the loss for one example is
+\[
+    \mathcal{L}(x,y) = - w_y \log p_y(x).
+\]
+Thus errors on rare classes, especially individual command labels and synthetic \texttt{silence}, receive larger gradient weight than errors on the very frequent \texttt{unknown} class.
+The same idea is also used for the binary speech detector, where the labels are \texttt{silence} and \texttt{speech}.
+
+\section{Model Architectures}
+
+\subsection{ResNet-style CNN}
+The CNN baseline treats the log-Mel spectrogram as a single-channel image.
+A convolutional stem is followed by residual blocks with batch normalization and ReLU activations.
+Following the residual-learning idea of He et al. \cite{he2016resnet}, each block learns a correction \(F(x)\) to its input rather than a completely new representation:
+\[
+    y = \mathrm{ReLU}(F(x) + S(x)),
+\]
+where \(S(x)\) is either the identity skip connection or a \(1 \times 1\) projection when the channel count or resolution changes.
+This skip connection makes deeper CNNs easier to optimize because gradients can flow more directly through the block.
+Downsampling residual blocks increase the channel count while reducing the spectrogram resolution.
+As a result, early layers capture fine local spectro-temporal patterns, while later layers combine them into more abstract command-level representations.
+Global average pooling converts the final feature map into a fixed-dimensional representation, which is passed to a dropout layer and a linear classifier.
+This architecture is compact and efficient, and it is well matched to local spectro-temporal cues such as short acoustic events, phoneme onsets, and formant transitions.
+Its main limitation is that long-range temporal relationships are represented only indirectly through stacked local convolutional filters.
+
+\subsection{CNN--RNN hybrid}
+The CNN--RNN model first applies a convolutional frontend to reduce the Mel-frequency dimension while preserving temporal ordering.
+In the implementation, the convolutional layers use stride along the Mel-frequency axis but preserve the time axis.
+The resulting tensor is reshaped into a sequence: each time frame becomes one feature vector containing the compressed frequency-channel representation.
+This sequence is passed through a bidirectional GRU \cite{cho2014gru}.
+A GRU updates its hidden state using reset and update gates, which allows it to retain useful temporal context while forgetting irrelevant information.
+After the sequence has been processed, the final forward and backward recurrent states are concatenated and classified:
+\[
+    h = [\overrightarrow{h}_T ; \overleftarrow{h}_1].
+\]
+The CNN component extracts local acoustic features, while the GRU models the temporal progression of short commands.
+This design is useful when word identity depends on the order of acoustic events rather than only on local spectral texture.
+Because the GRU is bidirectional, the model can use both earlier and later frames when classifying a one-second clip.
+That is appropriate for this offline keyword-spotting experiment, although a strictly streaming system would usually use a unidirectional recurrent layer.
+
+\subsection{Conformer}
+The Conformer is a convolution-augmented Transformer encoder introduced for speech recognition by Gulati et al. \cite{gulati2020conformer}.
+It builds on the self-attention mechanism of the Transformer \cite{vaswani2017attention}, but adds a convolution module to better model local speech structure.
+This is useful because speech commands contain both global and local information.
+The global structure is the overall temporal arrangement of the word, while the local structure includes short acoustic events such as consonant bursts, vowel transitions, and noise-like onsets.
+A pure Transformer can model long-range interactions, but it does not have the same built-in local bias as a convolutional model.
+A pure CNN has strong locality, but it needs many layers to relate distant frames.
+The Conformer combines attention-based global context with convolutional local modeling, which makes it a strong fit for short spoken-command classification.
+
+The implemented model first applies a small convolutional frontend to the spectrogram.
+Like the CNN--RNN frontend, it compresses the Mel-frequency dimension while preserving the time axis.
+The resulting per-frame vectors are projected into an embedding dimension \(d\), and a learned positional embedding is added:
+\[
+    z_t = W x_t + p_t.
+\]
+The positional embedding is important because self-attention alone is permutation-invariant; without position information, the model would not know the order of frames in the command.
+
+Each compact Conformer-style block used here begins with pre-normalized multi-head self-attention:
+\[
+\mathrm{Attention}(Q,K,V)=\mathrm{softmax}\left(\frac{QK^\top}{\sqrt{d_k}}\right)V.
+\]
+This scaled dot-product attention is the core operation introduced in the Transformer \cite{vaswani2017attention}.
+Multi-head attention computes several attention maps in parallel, allowing different heads to focus on different temporal relations.
+For example, one head can connect early and late parts of a word, while another can focus on a short discriminative segment.
+The attention output is added back to the input through a residual connection.
+
+After attention, the block applies a simplified Conformer-style convolution module \cite{gulati2020conformer}.
+This module uses a pointwise linear projection followed by a gated linear unit (GLU), a depthwise one-dimensional convolution over time, batch normalization, a SiLU activation, and a final pointwise linear projection.
+Depthwise convolution applies a separate temporal filter to each embedding channel, giving the model an efficient way to capture local speech patterns without the cost of a full convolution over all channels.
+The convolution kernel size controls the local temporal context; this is why the hyperparameter sweep includes different kernel widths.
+
+Finally, the block uses a position-wise feed-forward network with expansion factor 4 and another residual connection.
+Layer normalization is used around the submodules to stabilize training.
+The implemented block can be summarized as
+\[
+\begin{aligned}
+z' &= z + \mathrm{MHA}(\mathrm{LN}(z)),\\
+z'' &= z' + \mathrm{Conv}(\mathrm{LN}(z')),\\
+z_{\mathrm{out}} &= \mathrm{LN}(z'' + \mathrm{FFN}(\mathrm{LN}(z''))).
+\end{aligned}
+\]
+The classifier does not use a fixed final frame.
+Instead, an attention-style pooling head learns a scalar score for every time step, converts these scores to weights with a softmax, and computes a weighted average utterance embedding.
+This lets the model emphasize the most informative frames before the final linear classifier.
+
+The implemented model is therefore a compact Conformer-style architecture rather than a full large-scale speech-recognition Conformer.
+In particular, it keeps the attention--convolution structure but omits some components of the original Conformer design, such as macaron-style dual feed-forward modules and relative positional attention.
+In contrast to patch-based spectrogram Transformers such as AST \cite{gong2021ast}, this model uses convolutionally compressed time-frame tokens.
+That design keeps the architecture small while preserving the attention-convolution motivation of the original Conformer, which is appropriate for the relatively small one-second Speech Commands task.
+\section{Handling Silence and Unknown Classes}
+
+The \texttt{unknown} and \texttt{silence} labels are qualitatively different.
+\texttt{unknown} is an open-set speech class containing many non-target words.
+\texttt{silence} is not speech at all and must be learned from background noise windows.
+The experiments compare four strategies:
+
+\begin{itemize}
+    \item \textbf{One-stage}: train a single multiclass model over all twelve labels.
+    \item \textbf{One-stage with temperature}: calibrate the one-stage model with scalar temperature scaling and tune a low-confidence threshold that maps uncertain speech predictions to \texttt{unknown}.
+    \item \textbf{Two-stage}: train a speech detector for \texttt{silence} versus \texttt{speech}, then classify non-silence clips with a command model.
+    \item \textbf{Two-stage with temperature}: combine the detector pipeline with confidence calibration and unknown-thresholding in the command model.
+\end{itemize}
+
+In all two-stage experiments, the first stage is a CNN binary speech detector; the second-stage command classifier is the architecture named in the result tables: CNN, CNN--RNN, or Conformer.
+The thresholding strategy protects \texttt{silence}: low-confidence command predictions are routed to \texttt{unknown}, but confident \texttt{silence} predictions are not overwritten.
+This separates absence-of-speech detection from open-vocabulary rejection.
+
+\subsection{Temperature scaling and unknown thresholding}
+Temperature scaling is a post-training calibration method.
+It does not change the trained model weights.
+Instead, it rescales the logits \(z\) before the softmax:
+\[
+    p_c^{(T)}(x) =
+    \frac{\exp(z_c(x) / T)}
+    {\sum_j \exp(z_j(x) / T)}.
+\]
+The scalar \(T > 0\) is fitted on the validation set by minimizing cross-entropy.
+In the implementation, \(T\) is optimized with LBFGS over validation logits.
+If \(T>1\), the softmax distribution becomes softer and less overconfident; if \(T<1\), it becomes sharper.
+When \(T>1\), the calibrated probabilities indicate that the raw neural network logits were overconfident on the validation set.
+
+After temperature scaling, the system computes the maximum calibrated probability
+\[
+    q(x) = \max_c p_c^{(T)}(x).
+\]
+If \(q(x)\) is below a threshold \(\tau\), the prediction is replaced with \texttt{unknown}:
+\[
+    \hat{y}(x) =
+    \begin{cases}
+        \texttt{unknown}, & q(x) < \tau,\\
+        \arg\max_c p_c^{(T)}(x), & q(x) \ge \tau.
+    \end{cases}
+\]
+The threshold \(\tau\) is selected on the validation set by grid search over values from 0 to 0.95, choosing the value with the best validation macro-F1.
+For the unified twelve-class model, \texttt{silence} is protected: predictions whose argmax is \texttt{silence} are not converted into \texttt{unknown}.
+For the two-stage model, this thresholding is applied only inside the command classifier, whose label space is the ten commands plus \texttt{unknown}; the separate detector decides whether the final label should be \texttt{silence}.
+
+It is important to distinguish these calibration parameters from neural network weights.
+The model weights are learned during training by backpropagation.
+The temperature \(T\) and threshold \(\tau\) are validation-time parameters learned after training and only change how logits are converted into final predictions.
+
+\section{Experiments}
+
+\subsection{Silence and unknown strategies}
+The first experiment evaluates the four strategies above across three architectures: CNN, CNN--RNN, and Conformer.
+Each configuration is repeated with three seeds.
+The main comparison metric is macro-F1, since the dataset is class-imbalanced and the \texttt{unknown} class has much larger support than individual command words.
+Accuracy is also reported, but it is less diagnostic because strong performance on \texttt{unknown} can dominate the aggregate score.
+
+\subsection{Hyperparameter sweeps}
+The second experiment studies model capacity and regularization.
+For the CNN, the sweep varies base channel count and number of residual blocks.
+For the CNN--RNN model, it varies GRU hidden size and recurrent depth.
+For the Conformer, it varies embedding dimension, depth, attention heads, and convolution kernel size.
+A separate dropout sweep compares regularization strengths for the major model families.
+All sweep runs use the calibrated one-stage setup so that architecture changes are not confounded with different silence/unknown handling strategies.
+As in the strategy comparison, every hyperparameter configuration is repeated with three seeds, and sweep summaries report mean performance with seed-to-seed variation.
+
+\section{Results}
+
+This section first compares the four \texttt{silence}/\texttt{unknown} strategies, then summarizes the architecture-specific hyperparameter sweeps.
+
+\subsection{Strategy comparison}
+
+Figure~\ref{fig:strategy-macro} gives the main macro-F1 comparison, Figure~\ref{fig:silence-unknown} isolates the two special classes, and Table~\ref{tab:strategy-results} gives the full metric summary.
+
+\subsubsection{Summary metrics}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    ybar,
+    width=\linewidth,
+    height=0.46\linewidth,
+    ymin=0.80,
+    ymax=0.96,
+    ylabel={Macro-F1},
+    symbolic x coords={one-stage,one-stage-temperature,two-stage,two-stage-temperature},
+    xtick=data,
+    x tick label style={rotate=18,anchor=east},
+    bar width=7pt,
+    enlarge x limits=0.17,
+    grid=major,
+    legend style={at={(0.5,1.03)},anchor=south,legend columns=3},
+]
+\addplot+[stddev] table[x=strategy,y=cnn,y error=cnn_std,col sep=comma]{generated/strategy_macro_plot.csv};
+\addplot+[stddev] table[x=strategy,y=cnn_rnn,y error=cnn_rnn_std,col sep=comma]{generated/strategy_macro_plot.csv};
+\addplot+[stddev] table[x=strategy,y=conformer,y error=conformer_std,col sep=comma]{generated/strategy_macro_plot.csv};
+\legend{CNN,CNN--RNN,Conformer}
+\end{axis}
+\end{tikzpicture}
+\caption{Macro-F1 for each silence/unknown strategy and architecture.}
+\label{fig:strategy-macro}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    ybar,
+    width=\linewidth,
+    height=0.46\linewidth,
+    ymin=0.84,
+    ymax=1.01,
+    ylabel={F1},
+    symbolic x coords={one-stage,one-stage-temperature,two-stage,two-stage-temperature},
+    xtick=data,
+    x tick label style={rotate=18,anchor=east},
+    bar width=9pt,
+    enlarge x limits=0.18,
+    grid=major,
+    legend style={at={(0.5,1.03)},anchor=south,legend columns=3},
+]
+\addplot+[stddev] table[x=strategy,y=unknown_f1,y error=unknown_f1_std,col sep=comma]{generated/strategy_unknown_silence_plot.csv};
+\addplot+[stddev] table[x=strategy,y=silence_f1,y error=silence_f1_std,col sep=comma]{generated/strategy_unknown_silence_plot.csv};
+\addplot+[stddev] table[x=strategy,y=macro_f1,y error=macro_f1_std,col sep=comma]{generated/strategy_unknown_silence_plot.csv};
+\legend{\texttt{unknown} F1,\texttt{silence} F1,Macro-F1}
+\end{axis}
+\end{tikzpicture}
+\caption{Special-class behavior by strategy.}
+\label{fig:silence-unknown}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\scriptsize
+\resizebox{\linewidth}{!}{\input{generated/strategy_results_table.tex}}
+\caption{Strategy comparison for each architecture and silence/unknown strategy.}
+\label{tab:strategy-results}
+\end{table}
+
+The dominant result is that calibration matters more than changing the high-level strategy alone.
+In the uncalibrated one-stage setting, macro-F1 ranges from \(0.834\) for the CNN to \(0.873\) for the Conformer.
+After temperature scaling and thresholding, the same models rise to \(0.922\), \(0.933\), and \(0.931\), respectively.
+The largest gain is therefore not from better recognition of clean command clips, but from reducing overconfident predictions on examples that should be assigned to \texttt{unknown}.
+
+The \texttt{silence} class is not the limiting factor.
+Its F1 score is essentially saturated for all strategies, which shows that the synthesized background-noise windows are sufficient for separating non-speech from speech in this dataset.
+The \texttt{unknown} class is harder because it contains real spoken words that can be acoustically close to the target commands.
+This is why the improvement in \texttt{unknown} F1 closely tracks the improvement in macro-F1.
+
+The two-stage detector helps most before calibration: for example, the Conformer improves from \(0.873\) to \(0.890\) macro-F1 when moving from one-stage to two-stage without temperature scaling.
+Once calibration is added, the gap between one-stage and two-stage becomes much smaller for the CNN and CNN--RNN.
+The best strategy-level result is still obtained by combining both ideas: the two-stage temperature-calibrated Conformer reaches macro-F1 \(0.939\), accuracy \(0.956\), and \texttt{unknown} F1 \(0.963\).
+
+\subsubsection{Confusion analysis}
+Figures~\ref{fig:confusion-one-stage}--\ref{fig:confusion-two-stage-temperature} show where the strategy differences come from.
+Rows are true labels and columns are predictions, so diagonal entries correspond to per-class recall and off-diagonal entries show systematic confusions.
+Each confusion matrix is row-normalized for every seed and then averaged across the three random seeds.
+
+\begin{figure}[H]
+\centering
+\confusiontrio{generated/confusion_one_stage_cnn.tex}{generated/confusion_one_stage_cnn_rnn.tex}{generated/confusion_one_stage_conformer.tex}
+\caption{Row-normalized confusion matrices for the one-stage strategy.}
+\label{fig:confusion-one-stage}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\confusiontrio{generated/confusion_one_stage_temperature_cnn.tex}{generated/confusion_one_stage_temperature_cnn_rnn.tex}{generated/confusion_one_stage_temperature_conformer.tex}
+\caption{Row-normalized confusion matrices for the temperature-calibrated one-stage strategy.}
+\label{fig:confusion-one-stage-temperature}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\confusiontrio{generated/confusion_two_stage_cnn.tex}{generated/confusion_two_stage_cnn_rnn.tex}{generated/confusion_two_stage_conformer.tex}
+\caption{Row-normalized confusion matrices for the two-stage strategy.}
+\label{fig:confusion-two-stage}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\confusiontrio{generated/confusion_two_stage_temperature_cnn.tex}{generated/confusion_two_stage_temperature_cnn_rnn.tex}{generated/confusion_two_stage_temperature_conformer.tex}
+\caption{Row-normalized confusion matrices for the temperature-calibrated two-stage strategy.}
+\label{fig:confusion-two-stage-temperature}
+\end{figure}
+
+The matrices confirm the pattern from the summary metrics and make the error trade-off clearer.
+In the uncalibrated settings, many of the largest off-diagonal entries are true \texttt{unknown} examples predicted as concrete commands.
+This is the expected failure mode of a closed-set classifier: when every input must be assigned to one of the trained labels, out-of-vocabulary speech is often forced into the nearest command class.
+For the uncalibrated CNN, the most frequent confusion is \texttt{unknown} predicted as \texttt{on}; for the uncalibrated Conformer, \texttt{unknown} is most often confused with \texttt{down} and \texttt{right}.
+
+Temperature scaling changes the shape of the errors.
+After thresholding, fewer \texttt{unknown} clips are absorbed by command labels, but some genuine commands are rejected as \texttt{unknown}.
+In the calibrated matrices, frequent residual errors include \texttt{go}, \texttt{no}, \texttt{up}, \texttt{down}, and \texttt{off} being mapped to \texttt{unknown}.
+This trade-off is acceptable in the aggregate because the reduction in false command predictions on \texttt{unknown} examples is larger than the loss on a small set of borderline command examples.
+The best models therefore do not remove ambiguity completely; they move it into a safer rejection class.
+
+The remaining command-level errors are also linguistically plausible.
+Short words such as \texttt{go}, \texttt{no}, and \texttt{up} have limited temporal context, and several target commands share similar vowels, plosive onsets, or short duration.
+These classes benefit from stronger temporal and local modeling, but they are also the first to be rejected when the confidence threshold is conservative.
+This explains why the final improvements are smaller than the initial calibration gain: after obvious \texttt{unknown} mistakes are corrected, the remaining errors are concentrated in genuinely confusable speech clips.
+
+\subsection{Hyperparameter sweeps}
+
+All sweeps use the calibrated one-stage strategy with a fixed training recipe: 20 epochs, batch size 64, learning rate \(10^{-3}\), weight decay \(10^{-4}\), and silence ratio 0.1.
+The goal is to isolate architectural choices rather than re-compare \texttt{silence}/\texttt{unknown} strategies.
+Macro-F1 remains the main metric.
+
+\subsubsection{Sweep ranking}
+Figure~\ref{fig:top-hparams} and Table~\ref{tab:top-hparams} rank the strongest configurations.
+Table~\ref{tab:best-hparams} keeps only the best configuration from each sweep group.
+The top configurations are very close: the twelve best runs all fall between \(0.933\) and \(0.940\) macro-F1.
+This means the final ranking should be interpreted as a narrow performance band rather than a large separation between architectures.
+Within that band, the most reliable pattern is that each architecture needs the right capacity and regularization setting; simply choosing the more complex model is not enough.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    ybar,
+    width=0.98\linewidth,
+    height=0.44\linewidth,
+    ymin=0.92,
+    ymax=0.955,
+    ytick={0.920,0.925,0.930,0.935,0.940,0.945,0.950,0.955},
+    yticklabel style={/pgf/number format/fixed,/pgf/number format/precision=3},
+    xlabel={Ranked configuration},
+    ylabel={Macro-F1},
+    xtick=data,
+    grid=major,
+    bar width=10pt,
+]
+\addplot+[stddev] table[x=rank,y=macro_f1,y error=macro_f1_std,col sep=comma]{generated/top_hparams_plot.csv};
+\end{axis}
+\end{tikzpicture}
+\caption{Top hyperparameter configurations ranked by macro-F1.}
+\label{fig:top-hparams}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\scriptsize
+\resizebox{\linewidth}{!}{\input{generated/top_hparam_table.tex}}
+\caption{Top hyperparameter configurations. Standard deviations are omitted here for compactness and shown for group winners in Table~\ref{tab:best-hparams}.}
+\label{tab:top-hparams}
+\end{table}
+
+\begin{table}[H]
+\centering
+\scriptsize
+\resizebox{\linewidth}{!}{\input{generated/best_hparam_table.tex}}
+\caption{Best configuration within each sweep/model group.}
+\label{tab:best-hparams}
+\end{table}
+
+\subsubsection{CNN capacity sweep}
+The CNN capacity sweep varies two parameters: the number of base channels \(\{24,32,48\}\) and the number of residual blocks \(\{3,4,5\}\).
+The strongest setting is 48 channels with 5 residual blocks, reaching macro-F1 \(0.940 \pm 0.002\).
+Wider models consistently outperform lower-channel variants, and added depth helps most when enough channel capacity is available.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=\linewidth,
+    height=0.44\linewidth,
+    xlabel={Residual blocks},
+    ylabel={Macro-F1},
+    ymin=0.84,
+    ymax=0.95,
+    xtick=data,
+    grid=major,
+    legend style={at={(0.5,1.03)},anchor=south,legend columns=3},
+]
+\addplot+[color=PlotBlue,mark=*] table[x=blocks,y=ch24,col sep=comma]{generated/cnn_capacity_plot.csv};
+\addplot+[color=PlotOrange,mark=square*] table[x=blocks,y=ch32,col sep=comma]{generated/cnn_capacity_plot.csv};
+\addplot+[color=PlotGreen,mark=triangle*] table[x=blocks,y=ch48,col sep=comma]{generated/cnn_capacity_plot.csv};
+\legend{24 channels,32 channels,48 channels}
+\end{axis}
+\end{tikzpicture}
+\caption{CNN capacity sweep by base channel count and number of residual blocks.}
+\label{fig:cnn-capacity}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\scriptsize
+\resizebox{\linewidth}{!}{\input{generated/cnn_capacity_table.tex}}
+\caption{CNN capacity sweep results.}
+\label{tab:cnn-capacity}
+\end{table}
+
+\subsubsection{CNN--RNN temporal capacity sweep}
+The CNN--RNN sweep varies GRU hidden size \(\{64,128,256\}\) and recurrent depth \(\{1,2\}\), while keeping the convolutional frontend fixed.
+The best setting is a single-layer GRU with hidden size 128, reaching macro-F1 \(0.937\).
+Adding a second recurrent layer does not consistently help, suggesting that the CNN frontend plus one bidirectional recurrent layer already captures most useful temporal structure.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=0.98\linewidth,
+    height=0.44\linewidth,
+    xlabel={GRU hidden size},
+    ylabel={Macro-F1},
+    ymin=0.925,
+    ymax=0.945,
+    ytick={0.925,0.930,0.935,0.940,0.945},
+    yticklabel style={/pgf/number format/fixed,/pgf/number format/precision=3},
+    xtick=data,
+    grid=major,
+    legend style={at={(0.5,1.03)},anchor=south,legend columns=2},
+]
+\addplot+[color=PlotBlue,mark=*] table[x=hidden,y=layers1,col sep=comma]{generated/cnn_rnn_temporal_plot.csv};
+\addplot+[color=PlotOrange,mark=square*] table[x=hidden,y=layers2,col sep=comma]{generated/cnn_rnn_temporal_plot.csv};
+\legend{1 GRU layer,2 GRU layers}
+\end{axis}
+\end{tikzpicture}
+\caption{CNN--RNN temporal capacity sweep by GRU hidden size and recurrent depth.}
+\label{fig:cnn-rnn-temporal}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\scriptsize
+\resizebox{\linewidth}{!}{\input{generated/cnn_rnn_temporal_table.tex}}
+\caption{CNN--RNN temporal capacity sweep results.}
+\label{tab:cnn-rnn-temporal}
+\end{table}
+
+\subsubsection{Conformer attention capacity sweep}
+The Conformer attention sweep varies embedding dimension \(\{64,128\}\), depth \(\{2,4,6\}\), and attention heads \(\{2,4\}\), with convolution kernel fixed at 15.
+The best configuration in this sweep is embedding dimension 64, depth 6, and 4 heads, with macro-F1 \(0.936\).
+For \(d=64\), increasing depth from 2 to 4 or 6 is helpful, especially with 4 attention heads.
+For \(d=128\), performance is more stable and extra depth does not produce a clear gain.
+The task therefore does not appear to require a larger embedding dimension.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=0.98\linewidth,
+    height=0.48\linewidth,
+    xlabel={Conformer depth},
+    ylabel={Macro-F1},
+    ymin=0.918,
+    ymax=0.950,
+    ytick={0.920,0.925,0.930,0.935,0.940,0.945,0.950},
+    yticklabel style={/pgf/number format/fixed,/pgf/number format/precision=3},
+    xtick=data,
+    grid=major,
+    legend style={at={(0.5,1.03)},anchor=south,legend columns=2},
+]
+\addplot+[color=PlotBlue,mark=*] table[x=depth,y=dim64_heads2,col sep=comma]{generated/conformer_attention_plot.csv};
+\addplot+[color=PlotOrange,mark=square*] table[x=depth,y=dim64_heads4,col sep=comma]{generated/conformer_attention_plot.csv};
+\addplot+[color=PlotGreen,mark=triangle*] table[x=depth,y=dim128_heads2,col sep=comma]{generated/conformer_attention_plot.csv};
+\addplot+[color=PlotRed,mark=diamond*] table[x=depth,y=dim128_heads4,col sep=comma]{generated/conformer_attention_plot.csv};
+\legend{\(d=64\ h2\),\(d=64\ h4\),\(d=128\ h2\),\(d=128\ h4\)}
+\end{axis}
+\end{tikzpicture}
+\caption{Conformer attention capacity sweep by embedding dimension, depth, and number of attention heads.}
+\label{fig:conformer-attention}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\scriptsize
+\resizebox{\linewidth}{!}{\input{generated/conformer_attention_table.tex}}
+\caption{Conformer attention capacity sweep results.}
+\label{tab:conformer-attention}
+\end{table}
+
+\subsubsection{Conformer convolution kernel sweep}
+The Conformer kernel sweep keeps the attention configuration fixed and varies the convolution kernel size \(\{7,15,31\}\).
+The largest kernel, 31, is best with macro-F1 \(0.939\), accuracy \(0.956\), and \texttt{unknown} F1 \(0.963\).
+A wider temporal convolution window is therefore useful for this task.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    ybar,
+    width=\linewidth,
+    height=0.42\linewidth,
+    xlabel={Conformer convolution kernel},
+    ylabel={Score},
+    ymin=0.92,
+    ymax=0.97,
+    xtick=data,
+    grid=major,
+    bar width=12pt,
+    legend style={at={(0.5,1.03)},anchor=south,legend columns=3},
+]
+\addplot+[stddev] table[x=kernel,y=macro_f1,y error=macro_f1_std,col sep=comma]{generated/conformer_kernel_plot.csv};
+\addplot+[stddev] table[x=kernel,y=unknown_f1,y error=unknown_f1_std,col sep=comma]{generated/conformer_kernel_plot.csv};
+\addplot+[stddev] table[x=kernel,y=accuracy,y error=accuracy_std,col sep=comma]{generated/conformer_kernel_plot.csv};
+\legend{Macro-F1,\texttt{unknown} F1,Accuracy}
+\end{axis}
+\end{tikzpicture}
+\caption{Conformer convolution kernel sweep by kernel size, with macro-F1, \texttt{unknown} F1, and accuracy.}
+\label{fig:conformer-kernel}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\scriptsize
+\resizebox{0.82\linewidth}{!}{\input{generated/conformer_kernel_table.tex}}
+\caption{Conformer convolution kernel sweep results.}
+\label{tab:conformer-kernel}
+\end{table}
+
+\subsubsection{Dropout sweep}
+The dropout sweep evaluates dropout \(\{0.0,0.2,0.4\}\) for the CNN, CNN--RNN, and Conformer under otherwise fixed architectures.
+The CNN benefits from stronger dropout, improving from macro-F1 \(0.910\) at dropout 0 to \(0.931\) at dropout 0.4.
+The CNN--RNN is comparatively stable, while the Conformer is hurt by heavy dropout and performs best with dropout 0.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=\linewidth,
+    height=0.44\linewidth,
+    xlabel={Dropout},
+    ylabel={Macro-F1},
+    ymin=0.90,
+    ymax=0.945,
+    xtick=data,
+    grid=major,
+    legend style={at={(0.5,1.03)},anchor=south,legend columns=3},
+]
+\addplot+[color=PlotBlue,mark=*] table[x=dropout,y=cnn,col sep=comma]{generated/dropout_plot.csv};
+\addplot+[color=PlotOrange,mark=square*] table[x=dropout,y=cnn_rnn,col sep=comma]{generated/dropout_plot.csv};
+\addplot+[color=PlotGreen,mark=triangle*] table[x=dropout,y=conformer,col sep=comma]{generated/dropout_plot.csv};
+\legend{CNN,CNN--RNN,Conformer}
+\end{axis}
+\end{tikzpicture}
+\caption{Dropout sweep for the CNN, CNN--RNN, and Conformer models.}
+\label{fig:dropout}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\scriptsize
+\resizebox{\linewidth}{!}{\input{generated/dropout_table.tex}}
+\caption{Dropout sweep results.}
+\label{tab:dropout}
+\end{table}
+
+Overall, the strongest sweep result is the 48-channel, 5-block CNN with macro-F1 \(0.940\).
+The Conformer remains close, especially with a wider convolution kernel, while the CNN--RNN saturates quickly in recurrent capacity.
+
+\section{Conclusion}
+
+The results support three main conclusions.
+First, \texttt{silence} is handled reliably once synthetic background-noise windows are included; across the strategy comparison its F1 score is essentially saturated.
+The harder problem is \texttt{unknown}, where ordinary multiclass training often assigns out-of-vocabulary speech to concrete command labels.
+Second, temperature scaling with unknown-thresholding is the most important strategy-level improvement because it reduces these overconfident command predictions.
+The best strategy-level result is the two-stage temperature-calibrated Conformer, with mean macro-F1 \(0.939\).
+The two-stage detector is still useful because it cleanly separates non-speech from speech, but the largest gain comes from calibrated open-set handling inside the command classifier.
+Third, the hyperparameter sweeps show that architecture choice is not the only driver of performance.
+Under a fixed calibrated one-stage recipe, a wider and deeper CNN reaches mean macro-F1 \(0.940\), while the best Conformer settings remain very close.
+Thus, for this one-second keyword-spotting benchmark, careful class handling, calibration, and appropriately sized models matter at least as much as choosing between convolutional, recurrent, and attention-based backbones.
+Future work should test stronger SpecAugment settings, tune the silence synthesis ratio, and evaluate whether pretraining or larger Conformer variants improve the remaining command/unknown confusions.
+
+\section{Instructions for Using the Application and Reproducing Results}
+
+The repository is implemented as a command-line Python application.
+All commands below should be executed from the repository root.
+Reproduction uses the Google Speech Commands dataset with its target-word recordings, non-target speech recordings, and background-noise recordings.
+The implementation maps the ten command words to their own labels, maps other spoken words to \texttt{unknown}, and samples one-second background-noise windows as \texttt{silence}.
+
+\subsection{Environment setup}
+
+The recommended setup is a Python virtual environment:
+\begin{verbatim}
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+\end{verbatim}
+Training can run on CPU or CUDA.
+For the experiments in this report, the scripts were run with deterministic seeds and the output directories under \texttt{runs/}.
+Small numerical differences can still appear across hardware, CUDA versions, and PyTorch kernels.
+
+\subsection{Single training run}
+
+A single model can be trained with \texttt{train.py}.
+For example, the following command trains a calibrated one-stage Conformer model:
+\begin{verbatim}
+python train.py --data-dir data/train --strategy unified --model conformer \
+  --epochs 10 --batch-size 64 --num-workers 6 --seed 1337 \
+  --calibrate-confidence --output-dir runs/example-conformer
+\end{verbatim}
+The main model choices are \texttt{cnn}, \texttt{cnn-rnn}, and \texttt{conformer}.
+Important arguments include the training strategy, number of epochs, batch size, seed, SpecAugment flag, confidence-calibration flag, and output directory.
+Each completed run writes checkpoints and evaluation artifacts.
+Unified runs use \texttt{best.pt}; two-stage runs also produce \texttt{detector\_best.pt} and \texttt{command\_best.pt}.
+The main artifacts include:
+\begin{itemize}
+    \item \texttt{run\_config.json}: command-line configuration and runtime information,
+    \item model checkpoint files: best validation checkpoints for the trained components,
+    \item \texttt{history.json}, \texttt{detector\_history.json}, or \texttt{command\_history.json}: per-epoch training and validation history,
+    \item \texttt{metrics.json}: final validation/test metrics,
+    \item \texttt{classification\_report.csv}: per-class precision, recall, and F1,
+    \item \texttt{confusion\_counts.csv} and \texttt{confusion\_row\_normalized.csv}: confusion matrices.
+\end{itemize}
+
+\subsection{Reproducing the strategy comparison}
+
+The complete strategy experiment grid is launched with:
+\begin{verbatim}
+python run_experiments.py --data-dir data/train \
+  --epochs 20 --num-workers 6 --output-root runs/experiments
+\end{verbatim}
+This script trains one detector per seed, then evaluates all three architectures under four strategies:
+one-stage, one-stage with confidence calibration, two-stage, and two-stage with confidence calibration.
+The saved experiment plan for this report uses 20 epochs for the one-stage and command-classifier runs; the binary detector runs use 10 epochs.
+By default it uses seeds \(0\), \(1\), and \(2\), and writes the executed plan to the experiment output directory.
+Before launching the full grid, the planned commands can be inspected without training:
+\begin{verbatim}
+python run_experiments.py --dry-run
+\end{verbatim}
+
+\subsection{Reproducing the hyperparameter sweeps}
+
+The hyperparameter sweeps reported here were launched with \texttt{run\_all\_hyperparam\_sweeps.sh}.
+The script runs five focused sweeps: CNN capacity, CNN--RNN temporal capacity, Conformer attention capacity, Conformer convolution kernel size, and dropout.
+It uses 20 epochs, seeds \(0\), \(1\), and \(2\), batch size 64, learning rate \(10^{-3}\), weight decay \(10^{-4}\), and calibrated one-stage training.
+The full set can be reproduced with:
+\begin{verbatim}
+bash run_all_hyperparam_sweeps.sh
+\end{verbatim}
+The wrapper writes each sweep under \texttt{runs/hparam-sweeps/<sweep-name>/} and writes logs to \texttt{runs/hparam-sweeps/logs/}.
+The same sweeps can also be run one by one with:
+\begin{verbatim}
+python run_hyperparam_experiments.py --data-dir data/train --models cnn \
+  --cnn-base-channels 24 32 48 --cnn-blocks 3 4 5 \
+  --dropouts 0.2 --learning-rates 0.001 --batch-sizes 64 \
+  --weight-decays 0.0001 --seeds 0 1 2 --epochs 20 --num-workers 6 \
+  --output-root runs/hparam-sweeps/cnn-capacity
+
+python run_hyperparam_experiments.py --data-dir data/train --models cnn-rnn \
+  --gru-hidden-sizes 64 128 256 --gru-layers 1 2 \
+  --dropouts 0.2 --learning-rates 0.001 --batch-sizes 64 \
+  --weight-decays 0.0001 --seeds 0 1 2 --epochs 20 --num-workers 6 \
+  --output-root runs/hparam-sweeps/cnn-rnn-temporal-capacity
+
+python run_hyperparam_experiments.py --data-dir data/train --models conformer \
+  --conformer-embed-dims 64 128 --conformer-depths 2 4 6 \
+  --conformer-heads 2 4 --conformer-conv-kernels 15 \
+  --dropouts 0.1 --learning-rates 0.001 --batch-sizes 64 \
+  --weight-decays 0.0001 --seeds 0 1 2 --epochs 20 --num-workers 6 \
+  --output-root runs/hparam-sweeps/conformer-attention-capacity
+
+python run_hyperparam_experiments.py --data-dir data/train --models conformer \
+  --conformer-embed-dims 128 --conformer-depths 4 \
+  --conformer-heads 4 --conformer-conv-kernels 7 15 31 \
+  --dropouts 0.1 --learning-rates 0.001 --batch-sizes 64 \
+  --weight-decays 0.0001 --seeds 0 1 2 --epochs 20 --num-workers 6 \
+  --output-root runs/hparam-sweeps/conformer-kernel
+
+python run_hyperparam_experiments.py --data-dir data/train \
+  --models cnn cnn-rnn conformer --dropouts 0.0 0.2 0.4 \
+  --learning-rates 0.001 --batch-sizes 64 --weight-decays 0.0001 \
+  --seeds 0 1 2 --epochs 20 --num-workers 6 \
+  --output-root runs/hparam-sweeps/dropout
+\end{verbatim}
+The broader default grid from \texttt{run\_hyperparam\_experiments.py} is also possible, but it is not the sweep set used for the report tables and plots because it additionally varies learning rate, batch size, and weight decay.
+As with the strategy runner, \texttt{--dry-run} can be used to inspect planned commands first; for the wrapper script, use \texttt{DRY\_RUN=1 bash run\_all\_hyperparam\_sweeps.sh}.
+
+\subsection{Regenerating report tables and plots}
+
+After the experiments finish, report assets are regenerated from the saved outputs with:
+\begin{verbatim}
+python make_report_assets.py
+\end{verbatim}
+This script reads metrics, classification reports, and confusion matrices from the saved run directories.
+It writes all CSV and LaTeX table fragments to \texttt{report/generated/}.
+The report PDF can then be rebuilt with:
+\begin{verbatim}
+cd report
+latexmk -pdf -interaction=nonstopmode -halt-on-error report.tex
+\end{verbatim}
+The generated PDF is \texttt{report/report.pdf}.
+This procedure reproduces the plots, tables, strategy summaries, hyperparameter summaries, and seed-averaged confusion matrices used in this report.
+
+\section{Use of Generative AI in the Project}
+
+Generative AI tools, including ChatGPT, were used throughout the project as supportive instruments.
+They assisted in code optimization, improving code readability, and supporting the implementation of selected methods.
+
+In the preparation of this report, generative AI was used both as a source of theoretical support and as a tool for text refinement and editing.
+All generated content was reviewed and adapted to ensure correctness and consistency with the project objectives.
+
+
+\begin{thebibliography}{99}
+
+\bibitem{warden2018speech}
+P. Warden.
+\newblock Speech Commands: A Dataset for Limited-Vocabulary Speech Recognition.
+\newblock \emph{arXiv:1804.03209}, 2018.
+
+\bibitem{sainath2015cnn}
+T. N. Sainath and C. Parada.
+\newblock Convolutional Neural Networks for Small-footprint Keyword Spotting.
+\newblock In \emph{Proceedings of Interspeech}, 2015.
+
+\bibitem{howard2017mobilenets}
+A. G. Howard, M. Zhu, B. Chen, D. Kalenichenko, W. Wang, T. Weyand, M. Andreetto, and H. Adam.
+\newblock MobileNets: Efficient Convolutional Neural Networks for Mobile Vision Applications.
+\newblock \emph{arXiv:1704.04861}, 2017.
+
+\bibitem{he2016resnet}
+K. He, X. Zhang, S. Ren, and J. Sun.
+\newblock Deep Residual Learning for Image Recognition.
+\newblock In \emph{Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition}, 2016.
+
+\bibitem{cho2014gru}
+K. Cho, B. van Merri\"enboer, C. Gulcehre, D. Bahdanau, F. Bougares, H. Schwenk, and Y. Bengio.
+\newblock Learning Phrase Representations using RNN Encoder--Decoder for Statistical Machine Translation.
+\newblock In \emph{Proceedings of EMNLP}, 2014.
+
+\bibitem{vaswani2017attention}
+A. Vaswani, N. Shazeer, N. Parmar, J. Uszkoreit, L. Jones, A. N. Gomez, L. Kaiser, and I. Polosukhin.
+\newblock Attention Is All You Need.
+\newblock In \emph{Advances in Neural Information Processing Systems}, 2017.
+
+\bibitem{gong2021ast}
+Y. Gong, Y.-A. Chung, and J. Glass.
+\newblock AST: Audio Spectrogram Transformer.
+\newblock \emph{arXiv:2104.01778}, 2021.
+
+\bibitem{gulati2020conformer}
+A. Gulati, J. Qin, C.-C. Chiu, N. Parmar, Y. Zhang, J. Yu, W. Han, S. Wang, Z. Zhang, Y. Wu, and R. Pang.
+\newblock Conformer: Convolution-augmented Transformer for Speech Recognition.
+\newblock In \emph{Proceedings of Interspeech}, 2020.
+
+\bibitem{baevski2020wav2vec}
+A. Baevski, H. Zhou, A. Mohamed, and M. Auli.
+\newblock wav2vec 2.0: A Framework for Self-Supervised Learning of Speech Representations.
+\newblock In \emph{Advances in Neural Information Processing Systems}, 2020.
+
+\bibitem{park2019specaugment}
+D. S. Park, W. Chan, Y. Zhang, C.-C. Chiu, B. Zoph, E. D. Cubuk, and Q. V. Le.
+\newblock SpecAugment: A Simple Data Augmentation Method for Automatic Speech Recognition.
+\newblock In \emph{Proceedings of Interspeech}, 2019.
+
+\end{thebibliography}
+
+\end{document}

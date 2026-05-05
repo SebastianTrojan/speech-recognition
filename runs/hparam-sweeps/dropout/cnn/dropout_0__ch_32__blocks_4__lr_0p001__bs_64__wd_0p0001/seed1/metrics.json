@@ -1,0 +1,116 @@
+{
+  "strategy": "unified",
+  "seed": 1,
+  "deterministic": true,
+  "confidence": {
+    "calibrated": true,
+    "temperature": 1.3151322603225708,
+    "unknown_threshold": 0.8499999642372131,
+    "protected_labels": [
+      "silence"
+    ],
+    "validation_accuracy": 0.930587112903595,
+    "validation_macro_f1": 0.9058627486228943
+  },
+  "best_validation": {
+    "epoch": 12,
+    "train_loss": 0.07182041257824034,
+    "train_accuracy": 0.9481635689735413,
+    "train_macro_f1": 0.9442591071128845,
+    "val_loss": 0.4368956591698862,
+    "val_accuracy": 0.8341580629348755,
+    "val_macro_f1": 0.8143312335014343
+  },
+  "test": {
+    "accuracy": 0.9299015402793884,
+    "macro_f1": 0.9043604731559753,
+    "per_class": [
+      {
+        "precision": 0.96484375,
+        "recall": 0.96484375,
+        "f1": 0.96484375,
+        "support": 256.0
+      },
+      {
+        "precision": 0.7758620977401733,
+        "recall": 0.8928571343421936,
+        "f1": 0.8302582502365112,
+        "support": 252.0
+      },
+      {
+        "precision": 0.913223147392273,
+        "recall": 0.8125,
+        "f1": 0.8599221706390381,
+        "support": 272.0
+      },
+      {
+        "precision": 0.9558823704719543,
+        "recall": 0.7707509994506836,
+        "f1": 0.853391706943512,
+        "support": 253.0
+      },
+      {
+        "precision": 0.94921875,
+        "recall": 0.9101123809814453,
+        "f1": 0.9292542934417725,
+        "support": 267.0
+      },
+      {
+        "precision": 0.9809523820877075,
+        "recall": 0.7953668236732483,
+        "f1": 0.8784648180007935,
+        "support": 259.0
+      },
+      {
+        "precision": 0.9902912378311157,
+        "recall": 0.8292682766914368,
+        "f1": 0.9026548266410828,
+        "support": 246.0
+      },
+      {
+        "precision": 1.0,
+        "recall": 0.8320610523223877,
+        "f1": 0.9083333015441895,
+        "support": 262.0
+      },
+      {
+        "precision": 0.8745519518852234,
+        "recall": 0.9799196720123291,
+        "f1": 0.924242377281189,
+        "support": 249.0
+      },
+      {
+        "precision": 0.8760330677032471,
+        "recall": 0.8446215391159058,
+        "f1": 0.860040545463562,
+        "support": 251.0
+      },
+      {
+        "precision": 0.9235108494758606,
+        "recall": 0.9589971899986267,
+        "f1": 0.9409195780754089,
+        "support": 4268.0
+      },
+      {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 683.0
+      }
+    ]
+  },
+  "labels": [
+    "yes",
+    "no",
+    "up",
+    "down",
+    "left",
+    "right",
+    "on",
+    "off",
+    "stop",
+    "go",
+    "unknown",
+    "silence"
+  ]
+}

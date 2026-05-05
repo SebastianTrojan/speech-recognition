@@ -1,0 +1,18 @@
+\begin{tabular}{clp{0.52\linewidth}cc}
+\toprule
+Rank & Run group & Configuration & Acc. & Macro-F1 \\
+\midrule
+1 & cnn-capacity / cnn & \footnotesize drop=0.2, ch=48, blocks=5, lr=0.001, bs=64, wd=0.0001 & 0.956 & 0.940 \\
+2 & conformer-kernel / conformer & \footnotesize drop=0.1, front=48, dim=128, depth=4, heads=4, kernel=31, lr=0.001, bs=64, wd=0.0001 & 0.956 & 0.939 \\
+3 & dropout / conformer & \footnotesize drop=0, front=48, dim=128, depth=4, heads=4, kernel=15, lr=0.001, bs=64, wd=0.0001 & 0.955 & 0.939 \\
+4 & cnn-rnn-temporal-capacity / cnn-rnn & \footnotesize drop=0.2, ch=64, hidden=128, layers=1, lr=0.001, bs=64, wd=0.0001 & 0.954 & 0.937 \\
+5 & dropout / cnn-rnn & \footnotesize drop=0, ch=64, hidden=128, layers=2, lr=0.001, bs=64, wd=0.0001 & 0.954 & 0.937 \\
+6 & cnn-capacity / cnn & \footnotesize drop=0.2, ch=48, blocks=4, lr=0.001, bs=64, wd=0.0001 & 0.953 & 0.936 \\
+7 & conformer-attention-capacity / conformer & \footnotesize drop=0.1, front=48, dim=64, depth=6, heads=4, kernel=15, lr=0.001, bs=64, wd=0.0001 & 0.953 & 0.936 \\
+8 & conformer-attention-capacity / conformer & \footnotesize drop=0.1, front=48, dim=64, depth=4, heads=4, kernel=15, lr=0.001, bs=64, wd=0.0001 & 0.953 & 0.935 \\
+9 & conformer-attention-capacity / conformer & \footnotesize drop=0.1, front=48, dim=64, depth=4, heads=2, kernel=15, lr=0.001, bs=64, wd=0.0001 & 0.952 & 0.935 \\
+10 & dropout / conformer & \footnotesize drop=0.2, front=48, dim=128, depth=4, heads=4, kernel=15, lr=0.001, bs=64, wd=0.0001 & 0.952 & 0.935 \\
+11 & conformer-attention-capacity / conformer & \footnotesize drop=0.1, front=48, dim=128, depth=2, heads=4, kernel=15, lr=0.001, bs=64, wd=0.0001 & 0.951 & 0.934 \\
+12 & conformer-attention-capacity / conformer & \footnotesize drop=0.1, front=48, dim=128, depth=6, heads=4, kernel=15, lr=0.001, bs=64, wd=0.0001 & 0.951 & 0.933 \\
+\bottomrule
+\end{tabular}
